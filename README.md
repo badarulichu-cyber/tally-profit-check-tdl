@@ -6,6 +6,14 @@
 A short version of this guide is also inside Tally:
 **Gateway of Tally → Profit Check Reports → About / Help**.
 
+## Download
+
+- **[Download ZIP (TDL + guide)](https://github.com/badarulichu-cyber/tally-profit-check-tdl/archive/refs/heads/main.zip)**: unzip it and use `ProfitCheck.tdl`.
+- **[Latest release (v1.0)](https://github.com/badarulichu-cyber/tally-profit-check-tdl/releases/latest)**: the same files, by version.
+- **[ProfitCheck.tdl only](https://github.com/badarulichu-cyber/tally-profit-check-tdl/raw/main/ProfitCheck.tdl)**: opens the file; press **Ctrl+S** to save it.
+
+Then follow **2. Install** below.
+
 `ProfitCheck.tdl` adds a menu to TallyPrime that finds the entry mistakes
 that make **Day Book profit** and **P&L Gross Profit** show different numbers,
 and helps you fix them.
