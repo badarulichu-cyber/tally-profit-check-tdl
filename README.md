@@ -10,7 +10,7 @@ A short version of this guide is also inside Tally:
 
 - **[Download ZIP (TDL + guide)](https://github.com/badarulichu-cyber/tally-profit-check-tdl/archive/refs/heads/main.zip)**: unzip it and use `ProfitCheck.tdl`.
 - **[Latest release (v1.0)](https://github.com/badarulichu-cyber/tally-profit-check-tdl/releases/latest)**: the same files, by version.
-- **[ProfitCheck.tdl only](https://github.com/badarulichu-cyber/tally-profit-check-tdl/raw/main/ProfitCheck.tdl)**: opens the file; press **Ctrl+S** to save it.
+- **[Download ProfitCheck.tdl](https://github.com/badarulichu-cyber/tally-profit-check-tdl/releases/latest/download/ProfitCheck.tdl)**: just the TDL file, downloads directly.
 
 Then follow **2. Install** below.
 
