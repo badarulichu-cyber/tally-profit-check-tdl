@@ -1,0 +1,859 @@
+;; =====================================================================
+;; ProfitCheck.tdl  -  Mistake-finder reports for TallyPrime
+;; Version 1.0  (December 2026)
+;; Credit : badarulichu  -  badarulichu@gmail.com
+;; Gateway of Tally > Profit Check Reports
+;;
+;;   1. Item Problem Summary  - one line per problem item: negative
+;;                              opening / closing stock, sold before first
+;;                              purchase, sold without purchase, average
+;;                              sale rate below average cost
+;;   2. Sold Before Purchase  - every sale line where the item's stock was
+;;                              BELOW ZERO at the end of that day, i.e. the
+;;                              purchase was entered on a later date.
+;;                              These lines make Day Book profit and
+;;                              P&L gross profit disagree.
+;;   3. Sales Below Cost      - every sale line where the sale rate is less
+;;                              than Tally's average cost on that day
+;;   4. Stock Movement Ledger - every in/out of every item, date-wise, with
+;;                              running stock, running average cost and a
+;;                              Problem column
+;;   5. Minus Qty / Zero Value - returns typed as minus lines inside a
+;;                              sale/purchase, and item lines with no amount
+;;
+;; Period = press F2 inside any report (shown on its top line).
+;; The reports only READ data. The one exception is the fix key in
+;; report 2 (Alt+9), which changes a purchase date ONLY after you
+;; answer Yes. See README.md next to this file.
+;; =====================================================================
+
+[#Menu: Gateway of Tally]
+    Add : Item : At End : "Profit Check Reports" : Menu : PCMenu
+
+[Menu: PCMenu]
+    Title : "Profit Check Reports"
+    Item  : "Item Problem Summary"  : Display : PCItemReport
+    Item  : "Sold Before Purchase"  : Display : PCNegReport
+    Item  : "Sales Below Cost"      : Display : PCLowReport
+    Item  : "Stock Movement Ledger" : Display : PCMoveReport
+    Item  : "Minus Qty / Zero Value Entries" : Display : PCOddReport
+    Item  : Blank
+    Item  : "About / Help" : Display : PCAboutReport
+
+;; ---------------------------------------------------------------------
+;; Collections
+;; ---------------------------------------------------------------------
+[Collection: PCAllVch]
+    Type   : Vouchers
+    Filter : PCNotOptCancel, PCStockVch
+
+;; one object per item (for report 1)
+[Collection: PCItemAgg]
+    Source Collection : PCAllVch
+    Walk         : AllInventoryEntries
+    By           : PCItem   : $StockItemName
+    Aggr Compute : PCPQty   : Sum : IF $$IsPurchase:$VoucherTypeName THEN $$Number:$BilledQty ELSE 0
+    Aggr Compute : PCPVal   : Sum : IF $$IsPurchase:$VoucherTypeName THEN $$Abs:$Amount ELSE 0
+    Aggr Compute : PCSQty   : Sum : IF $$IsSales:$VoucherTypeName THEN $$Number:$BilledQty ELSE 0
+    Aggr Compute : PCSVal   : Sum : IF $$IsSales:$VoucherTypeName THEN $$Abs:$Amount ELSE 0
+    Aggr Compute : PCPFirst : Min : IF $$IsPurchase:$VoucherTypeName THEN $Date ELSE @@PCFarDate
+    Aggr Compute : PCSFirst : Min : IF $$IsSales:$VoucherTypeName THEN $Date ELSE @@PCFarDate
+    Filter       : PCIHasProblem
+    Sort         : Default : $PCItem
+
+;; one object per item per voucher (for reports 2, 3, 4)
+[Collection: PCMoveColl]
+    Source Collection : PCAllVch
+    Walk         : AllInventoryEntries
+    By           : PCMItem  : $StockItemName
+    By           : PCMId    : $MasterId
+    By           : PCMVType : $VoucherTypeName
+    By           : PCMVNo   : $VoucherNumber
+    By           : PCMParty : $PartyLedgerName
+    Aggr Compute : PCMDate  : Max : $Date
+    Aggr Compute : PCMDir   : Max : IF @@PCVchIn THEN 0 ELSE 1
+    Aggr Compute : PCMQty   : Sum : $$Number:$BilledQty
+    Aggr Compute : PCMAmt   : Sum : $$Abs:$Amount
+    Filter       : PCSelFilter
+    Sort         : Default  : $PCMItem, $PCMDate, $PCMDir, $PCMId
+
+[Collection: PCNegColl]
+    Use    : PCMoveColl
+    Filter : PCNegFilter
+    Sort   : Default : $PCMDate, $PCMItem, $PCMId
+
+[Collection: PCLowColl]
+    Use    : PCMoveColl
+    Filter : PCLowFilter
+    Sort   : Default : $PCMDate, $PCMItem, $PCMId
+
+;; purchase lines only (sorted item, date) - used by the fix function
+[Collection: PCPurLines]
+    Use    : PCMoveColl
+    Filter : PCIsPurLine
+
+[Collection: PCOddColl]
+    Use    : PCMoveColl
+    Filter : PCOddFilter
+    Sort   : Default : $PCMDate, $PCMItem, $PCMId
+
+;; ---------------------------------------------------------------------
+;; DRILL-DOWN
+;;   Enter on a voucher line  -> open that voucher (alteration screen)
+;;   Enter on an item (report 1) / Alt+I elsewhere -> that item's
+;;   Stock Movement Ledger only
+;; ---------------------------------------------------------------------
+[Variable: PCVchKey]
+    Type       : String
+    Persistent : No
+
+[Variable: PCSelItem]
+    Type       : String
+    Persistent : No
+
+[System: Variable]
+    PCVchKey  : ""
+    PCSelItem : ""
+
+[Key: PCOpenVchKey]
+    Key    : Enter
+    Title  : "Open Voucher"
+    Action : Call : PCOpenVch : $PCMId
+
+[Key: PCItemKey]
+    Key    : Enter
+    Title  : "Item Movement"
+    Action : Call : PCOpenItem : $PCItem
+
+[Key: PCItemKey2]
+    Key    : Alt+I
+    Title  : "Item Movement"
+    Action : Call : PCOpenItem : $PCMItem
+
+[Function: PCOpenVch]
+    Parameter : pId : Number
+    00 : SET : PCVchKey : "ID:" + $$String:##pId
+    10 : LOG : ##PCVchKey
+    20 : ALTER : PCVchAlter
+
+[Function: PCOpenItem]
+    Parameter : pItem : String
+    00 : SET : PCSelItem : ##pItem
+    10 : DISPLAY : PCItemMoveReport
+    20 : SET : PCSelItem : ""
+
+;; Tally's own voucher screen, opened on the chosen voucher
+[Report: PCVchAlter]
+    Use    : Voucher
+    Form   : Voucher
+    Object : Voucher : ##PCVchKey
+
+;; Stock Movement Ledger for one item
+[Report: PCItemMoveReport]
+    Form  : PCMoveForm
+    Title : "Item Movement"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+;; ---------------------------------------------------------------------
+;; Formulas
+;; ---------------------------------------------------------------------
+[System: Formula]
+    PCSelFilter : $$IsEmpty:##PCSelItem OR $PCMItem = ##PCSelItem
+    PCNotOptCancel : NOT $IsOptional AND NOT $IsCancelled
+    PCStockVch     : $$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName OR $$IsDebitNote:$VoucherTypeName
+    PCVchIn        : $$IsPurchase:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName
+    PCFarDate      : $$Date:"31-12-2099"
+
+    ;; ---- report 1 (context = PCItemAgg object)
+    PCIOpQ    : $$Number:($OpeningBalance:StockItem:$PCItem)
+    PCIClQ    : $$Number:($ClosingBalance:StockItem:$PCItem)
+    PCIHasPur : $PCPQty > 0
+    PCIHasSal : $PCSQty > 0
+    PCIPRate  : IF @@PCIHasPur THEN $PCPVal / $PCPQty ELSE 0
+    PCISRate  : IF @@PCIHasSal THEN $PCSVal / $PCSQty ELSE 0
+    PCIP1 : IF @@PCIOpQ < 0 THEN "NEGATIVE OPENING. " ELSE ""
+    PCIP2 : IF @@PCIClQ < 0 THEN "NEGATIVE CLOSING. " ELSE ""
+    PCIP3 : IF @@PCIHasSal AND @@PCIHasPur AND $PCSFirst < $PCPFirst AND @@PCIOpQ <= 0 THEN "SOLD BEFORE FIRST PURCHASE. " ELSE ""
+    PCIP4 : IF @@PCIHasSal AND NOT @@PCIHasPur AND @@PCIOpQ < $PCSQty THEN "SOLD WITHOUT PURCHASE. " ELSE ""
+    PCIP5 : IF @@PCIHasSal AND @@PCIHasPur AND @@PCISRate < @@PCIPRate THEN "AVG SALE BELOW AVG COST. " ELSE ""
+    PCIProblem    : @@PCIP1 + @@PCIP2 + @@PCIP3 + @@PCIP4 + @@PCIP5
+    PCIHasProblem : NOT $$IsEmpty:@@PCIProblem
+
+    ;; ---- reports 2, 3, 4 (context = PCMoveColl object)
+    PCMSame    : $$Line > 1 AND $PCMItem = $$PrevObj:$PCMItem
+    PCMSigned  : IF $PCMDir = 0 THEN $PCMQty ELSE (0 - $PCMQty)
+    PCMOpQ     : $$Number:($OpeningBalance:StockItem:$PCMItem)
+    PCMOpV     : $$Abs:($OpeningValue:StockItem:$PCMItem)
+    PCMOpRate  : IF @@PCMOpQ > 0 THEN @@PCMOpV / @@PCMOpQ ELSE 0
+    PCMRate    : IF $PCMQty > 0 THEN $PCMAmt / $PCMQty ELSE 0
+    PCMIsSale  : $PCMDir = 1 AND $$IsSales:$PCMVType
+    ;; Tally's own stock qty / value / avg cost at END of the voucher date
+    PCMDayQty  : $$Number:($$ToValue:$PCMDate:($ClosingBalance:StockItem:$PCMItem))
+    PCMDayVal  : $$ToValue:$PCMDate:($ClosingValue:StockItem:$PCMItem)
+    PCMDayCost : IF @@PCMDayQty > 0 THEN @@PCMDayVal / @@PCMDayQty ELSE 0
+    PCNegFilter : @@PCMIsSale AND @@PCMDayQty < 0
+    PCLowFilter : @@PCMIsSale AND $PCMQty > 0 AND @@PCMDayQty > 0 AND @@PCMRate < @@PCMDayCost
+    PCOddFilter : $PCMQty <= 0 OR $PCMAmt = 0
+    PCIsPurLine : $$IsPurchase:$PCMVType AND $PCMQty > 0
+
+    ;; used only inside field PCFMCost ($$PrevLineField = previous PCFMCost)
+    PCMPrevC  : IF @@PCMSame THEN $$PrevLineField ELSE @@PCMOpRate
+    PCMPrevQ  : #PCFMBal - @@PCMSigned
+
+;; =====================================================================
+;; 1. ITEM PROBLEM SUMMARY
+;; =====================================================================
+[Report: PCItemReport]
+    Form  : PCItemForm
+    Title : "Item Problem Summary"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+[Form: PCItemForm]
+    Part   : PCPerShow, PCItemPart
+    Width  : 100% Page
+    Height : 100% Page
+    Button : PCPeriodBtn
+
+[Part: PCItemPart]
+    Line          : PCItemHead, PCItemLine
+    Repeat        : PCItemLine : PCItemAgg
+    Scroll        : Vertical
+    Common Border : Yes
+
+[Line: PCItemHead]
+    Use    : PCItemLine
+    Local  : Field : Default  : Type   : String
+    Local  : Field : Default  : Style  : Normal Bold
+    Local  : Field : PCFIName : Set As : "Item"
+    Local  : Field : PCFIOp   : Set As : "Opening"
+    Local  : Field : PCFIPQ   : Set As : "Purch Qty"
+    Local  : Field : PCFIPR   : Set As : "Avg Cost"
+    Local  : Field : PCFIPD   : Set As : "1st Purch"
+    Local  : Field : PCFISQ   : Set As : "Sale Qty"
+    Local  : Field : PCFISR   : Set As : "Avg Sale"
+    Local  : Field : PCFISD   : Set As : "1st Sale"
+    Local  : Field : PCFICl   : Set As : "Closing"
+    Local  : Field : PCFIProb : Set As : "Problem"
+    Border : Column Titles
+
+[Line: PCItemLine]
+    Fields : PCFIName, PCFIOp, PCFIPQ, PCFIPR, PCFIPD, PCFISQ, PCFISR, PCFISD, PCFICl, PCFIProb
+    Key    : PCItemKey
+
+[Field: PCFIName]
+    Use    : Name Field
+    Set As : $PCItem
+    Width  : 30
+
+[Field: PCFIOp]
+    Use    : Number Field
+    Set As : @@PCIOpQ
+    Format : "NoZero"
+    Width  : 8
+
+[Field: PCFIPQ]
+    Use    : Number Field
+    Set As : $PCPQty
+    Format : "NoZero"
+    Width  : 8
+
+[Field: PCFIPR]
+    Use    : Amount Field
+    Set As : @@PCIPRate
+    Format : "NoZero"
+    Width  : 10
+
+[Field: PCFIPD]
+    Use    : Short Date Field
+    Set As : IF $PCPFirst = @@PCFarDate THEN "" ELSE $PCPFirst
+    Width  : 10
+
+[Field: PCFISQ]
+    Use    : Number Field
+    Set As : $PCSQty
+    Format : "NoZero"
+    Width  : 8
+
+[Field: PCFISR]
+    Use    : Amount Field
+    Set As : @@PCISRate
+    Format : "NoZero"
+    Width  : 10
+
+[Field: PCFISD]
+    Use    : Short Date Field
+    Set As : IF $PCSFirst = @@PCFarDate THEN "" ELSE $PCSFirst
+    Width  : 10
+
+[Field: PCFICl]
+    Use    : Number Field
+    Set As : @@PCIClQ
+    Format : "NoZero"
+    Width  : 8
+
+[Field: PCFIProb]
+    Use    : Name Field
+    Set As : @@PCIProblem
+    Width  : 45
+    Style  : Normal Bold
+
+;; =====================================================================
+;; 2. SOLD BEFORE PURCHASE
+;; =====================================================================
+[Report: PCNegReport]
+    Form  : PCNegForm
+    Title : "Sold Before Purchase"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+[Form: PCNegForm]
+    Part   : PCPerShow, PCNegPart
+    Width  : 100% Page
+    Height : 100% Page
+    Button : PCPeriodBtn
+
+[Part: PCNegPart]
+    Line          : PCNegHead, PCNegLine
+    Repeat        : PCNegLine : PCNegColl
+    Scroll        : Vertical
+    Common Border : Yes
+
+[Line: PCNegHead]
+    Use    : PCNegLine
+    Local  : Field : Default   : Type   : String
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PCFMDate  : Set As : "Date"
+    Local  : Field : PCFMType  : Set As : "Vch Type"
+    Local  : Field : PCFMNo    : Set As : "Vch No"
+    Local  : Field : PCFMParty : Set As : "Party"
+    Local  : Field : PCFMItem  : Set As : "Item"
+    Local  : Field : PCFMOut   : Set As : "Sold"
+    Local  : Field : PCFMRate  : Set As : "Rate"
+    Local  : Field : PCFMDayQ  : Set As : "Stock that day"
+    Local  : Field : PCFNMsg   : Set As : "What to fix"
+    Border : Column Titles
+
+[Line: PCNegLine]
+    Fields : PCFMDate, PCFMType, PCFMNo, PCFMParty, PCFMItem, PCFMOut, PCFMRate, PCFMDayQ, PCFNMsg
+    Key    : PCFixNegKey, PCOpenVchKey, PCItemKey2
+
+[Field: PCFMDayQ]
+    Use    : Number Field
+    Set As : @@PCMDayQty
+    Width  : 9
+    Style  : Normal Bold
+
+[Field: PCFNMsg]
+    Use    : Name Field
+    Set As : "Alt+9 = move next purchase to this date"
+    Width  : 40
+
+;; ---------------------------------------------------------------------
+;; FIX: move the next purchase of this item back to the sale date.
+;; Asks Yes/No first and shows exactly which purchase will change.
+;; ---------------------------------------------------------------------
+[Key: PCFixNegKey]
+    Key    : Alt+9
+    Title  : "Fix: Move Purchase Date"
+    Action : Call : PCFixNeg : $PCMItem : $PCMDate
+
+[Function: PCFixNeg]
+    Parameter : pItem : String
+    Parameter : pDate : Date
+    Variable  : vId   : String
+    Variable  : vNo   : String
+    Variable  : vDate : Date
+    Variable  : vQty  : Number
+    Variable  : vMsg  : String
+    Variable  : vKey  : String
+
+    ;; note: messages are built with SET first, because QUERYBOX and
+    ;; MSGBOX split their arguments at ":" (and $$String:x contains one)
+    00 : SET : vId : ""
+    10 : WALK COLLECTION : PCPurLines
+    20 :   IF : $$IsEmpty:##vId AND $PCMItem = ##pItem AND $PCMDate >= ##pDate
+    30 :     SET : vId   : $$String:$PCMId
+    40 :     SET : vNo   : $PCMVNo
+    50 :     SET : vDate : $PCMDate
+    60 :     SET : vQty  : $PCMQty
+    70 :   END IF
+    80 : END WALK
+    90 : IF : $$IsEmpty:##vId
+    95 :   SET : vMsg : "No purchase of " + ##pItem + " found on or after " + $$String:##pDate + ". Enter the purchase bill first."
+   100 :   MSGBOX : "Profit Check" : ##vMsg
+   110 :   RETURN
+   120 : END IF
+   130 : IF : ##vDate = ##pDate
+   135 :   SET : vMsg : "Purchase No. " + ##vNo + " is already on " + $$String:##pDate + ". Check the item name on the sale and the purchase."
+   140 :   MSGBOX : "Profit Check" : ##vMsg
+   150 :   RETURN
+   160 : END IF
+   165 : SET : vMsg : "Move Purchase No. " + ##vNo + " - " + $$String:##vQty + " x " + ##pItem + " - from " + $$String:##vDate + " to " + $$String:##pDate + " ?"
+   170 : QUERYBOX : ##vMsg : No : No
+   180 : IF : NOT $$LastResult
+   185 :   LOG : "PCFixNeg cancelled by user"
+   190 :   RETURN
+   200 : END IF
+   205 : SET : vKey : "ID:" + ##vId
+   210 : MODIFY OBJECT : (Voucher, ##vKey).Date : ##pDate, EffectiveDate : ##pDate
+   215 : LOG : "PCFixNeg moved purchase " + ##vNo + " id " + ##vId + " from " + $$String:##vDate + " to " + $$String:##pDate
+   218 : SET : vMsg : "Done. Purchase No. " + ##vNo + " is now dated " + $$String:##pDate + ". Close and reopen the report to refresh."
+   220 : MSGBOX : "Profit Check" : ##vMsg
+
+;; =====================================================================
+;; 3. SALES BELOW COST
+;; =====================================================================
+[Report: PCLowReport]
+    Form  : PCLowForm
+    Title : "Sales Below Cost"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+[Form: PCLowForm]
+    Part   : PCPerShow, PCLowPart
+    Width  : 100% Page
+    Height : 100% Page
+    Button : PCPeriodBtn
+
+[Part: PCLowPart]
+    Line          : PCLowHead, PCLowLine
+    Repeat        : PCLowLine : PCLowColl
+    Scroll        : Vertical
+    Common Border : Yes
+
+[Line: PCLowHead]
+    Use    : PCLowLine
+    Local  : Field : Default   : Type   : String
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PCFMDate  : Set As : "Date"
+    Local  : Field : PCFMType  : Set As : "Vch Type"
+    Local  : Field : PCFMNo    : Set As : "Vch No"
+    Local  : Field : PCFMParty : Set As : "Party"
+    Local  : Field : PCFMItem  : Set As : "Item"
+    Local  : Field : PCFMOut   : Set As : "Sold"
+    Local  : Field : PCFMRate  : Set As : "Sale Rate"
+    Local  : Field : PCFLCost  : Set As : "Avg Cost"
+    Local  : Field : PCFLLoss  : Set As : "Loss"
+    Border : Column Titles
+
+[Line: PCLowLine]
+    Fields : PCFMDate, PCFMType, PCFMNo, PCFMParty, PCFMItem, PCFMOut, PCFMRate, PCFLCost, PCFLLoss
+    Key    : PCOpenVchKey, PCItemKey2
+
+[Field: PCFLCost]
+    Use    : Amount Field
+    Set As : @@PCMDayCost
+    Width  : 10
+
+[Field: PCFLLoss]
+    Use    : Amount Field
+    Set As : (@@PCMDayCost - @@PCMRate) * $PCMQty
+    Width  : 11
+    Style  : Normal Bold
+
+;; =====================================================================
+;; 5. MINUS QTY / ZERO VALUE ENTRIES
+;;    returns typed as a minus line inside a sale/purchase, or items
+;;    entered with no amount - both distort stock and profit
+;; =====================================================================
+[Report: PCOddReport]
+    Form  : PCOddForm
+    Title : "Minus Qty / Zero Value Entries"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+[Form: PCOddForm]
+    Part   : PCPerShow, PCOddPart
+    Width  : 100% Page
+    Height : 100% Page
+    Button : PCPeriodBtn
+
+[Part: PCOddPart]
+    Line          : PCOddHead, PCOddLine
+    Repeat        : PCOddLine : PCOddColl
+    Scroll        : Vertical
+    Common Border : Yes
+
+[Line: PCOddHead]
+    Use    : PCOddLine
+    Local  : Field : Default   : Type   : String
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PCFMDate  : Set As : "Date"
+    Local  : Field : PCFMType  : Set As : "Vch Type"
+    Local  : Field : PCFMNo    : Set As : "Vch No"
+    Local  : Field : PCFMParty : Set As : "Party"
+    Local  : Field : PCFMItem  : Set As : "Item"
+    Local  : Field : PCFOQty   : Set As : "Qty"
+    Local  : Field : PCFOAmt   : Set As : "Amount"
+    Local  : Field : PCFOMsg   : Set As : "What to fix"
+    Border : Column Titles
+
+[Line: PCOddLine]
+    Fields : PCFMDate, PCFMType, PCFMNo, PCFMParty, PCFMItem, PCFOQty, PCFOAmt, PCFOMsg
+    Key    : PCOpenVchKey, PCItemKey2
+
+[Field: PCFOQty]
+    Use    : Number Field
+    Set As : $PCMQty
+    Width  : 7
+
+[Field: PCFOAmt]
+    Use    : Amount Field
+    Set As : $PCMAmt
+    Width  : 11
+
+[Field: PCFOMsg]
+    Use    : Name Field
+    Set As : IF $PCMQty < 0 THEN "Minus qty - use Credit/Debit Note" ELSE (IF $PCMQty = 0 THEN "Zero qty line" ELSE "No amount - rate missing")
+    Width  : 36
+    Style  : Normal Bold
+
+;; =====================================================================
+;; 4. STOCK MOVEMENT LEDGER (all lines, running figures)
+;; =====================================================================
+[Report: PCMoveReport]
+    Form  : PCMoveForm
+    Title : "Stock Movement Ledger"
+    Variable : SVFromDate, SVToDate
+    Set      : SVToDate : IF $$IsEmpty:##SVToDate THEN ##SVCurrentDate ELSE ##SVToDate
+
+[Form: PCMoveForm]
+    Part   : PCPerShow, PCMovePart
+    Width  : 100% Page
+    Height : 100% Page
+    Button : PCPeriodBtn
+
+[Part: PCMovePart]
+    Line          : PCMoveHead, PCMoveLine
+    Repeat        : PCMoveLine : PCMoveColl
+    Scroll        : Vertical
+    Common Border : Yes
+
+[Line: PCMoveHead]
+    Use    : PCMoveLine
+    Local  : Field : Default   : Type   : String
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PCFMItem  : Set As : "Item"
+    Local  : Field : PCFMDate  : Set As : "Date"
+    Local  : Field : PCFMType  : Set As : "Vch Type"
+    Local  : Field : PCFMNo    : Set As : "Vch No"
+    Local  : Field : PCFMIn    : Set As : "In"
+    Local  : Field : PCFMOut   : Set As : "Out"
+    Local  : Field : PCFMRate  : Set As : "Rate"
+    Local  : Field : PCFMCost  : Set As : "Avg Cost"
+    Local  : Field : PCFMBal   : Set As : "Stock"
+    Local  : Field : PCFMVal   : Set As : "Stock Value"
+    Local  : Field : PCFMProb  : Set As : "Problem"
+    Border : Column Titles
+
+[Line: PCMoveLine]
+    Fields : PCFMItem, PCFMDate, PCFMType, PCFMNo, PCFMIn, PCFMOut, PCFMRate, PCFMCost, PCFMBal, PCFMVal, PCFMProb
+    Key    : PCOpenVchKey, PCItemKey2
+
+;; ---- shared fields
+[Field: PCFMItem]
+    Use    : Name Field
+    Set As : $PCMItem
+    Width  : 28
+
+[Field: PCFMDate]
+    Use    : Short Date Field
+    Set As : $PCMDate
+    Width  : 10
+
+[Field: PCFMType]
+    Use    : Name Field
+    Set As : $PCMVType
+    Width  : 14
+
+[Field: PCFMNo]
+    Use    : Name Field
+    Set As : $PCMVNo
+    Width  : 7
+
+[Field: PCFMParty]
+    Use    : Name Field
+    Set As : $PCMParty
+    Width  : 20
+
+[Field: PCFMIn]
+    Use    : Number Field
+    Set As : IF $PCMDir = 0 THEN $PCMQty ELSE 0
+    Format : "NoZero"
+    Width  : 6
+
+[Field: PCFMOut]
+    Use    : Number Field
+    Set As : IF $PCMDir = 1 THEN $PCMQty ELSE 0
+    Format : "NoZero"
+    Width  : 6
+
+[Field: PCFMRate]
+    Use    : Amount Field
+    Set As : @@PCMRate
+    Format : "NoZero"
+    Width  : 10
+
+;; running stock qty after this line
+[Field: PCFMBal]
+    Use    : Number Field
+    Set As : IF @@PCMSame THEN $$PrevLineField + @@PCMSigned ELSE @@PCMOpQ + @@PCMSigned
+    Width  : 7
+
+;; running average cost after this line (sales and returns keep the average)
+[Field: PCFMCost]
+    Use    : Amount Field
+    Set As : IF $PCMDir = 0 AND NOT $$IsCreditNote:$PCMVType THEN (IF @@PCMPrevQ > 0 AND @@PCMPrevC > 0 THEN ((@@PCMPrevQ * @@PCMPrevC) + $PCMAmt) / (@@PCMPrevQ + $PCMQty) ELSE @@PCMRate) ELSE @@PCMPrevC
+    Format : "NoZero"
+    Width  : 10
+
+[Field: PCFMVal]
+    Use    : Amount Field
+    Set As : #PCFMBal * #PCFMCost
+    Format : "NoZero"
+    Width  : 12
+
+[Field: PCFMProb]
+    Use    : Name Field
+    Set As : IF @@PCMIsSale AND #PCFMBal < 0 THEN "SOLD BEFORE PURCHASE" ELSE (IF @@PCMIsSale AND #PCFMCost > 0 AND @@PCMRate < #PCFMCost THEN "BELOW COST" ELSE "")
+    Width  : 20
+    Style  : Normal Bold
+
+;; =====================================================================
+;; ABOUT / HELP  (short version of README.md, shown inside Tally)
+;; =====================================================================
+[Report: PCAboutReport]
+    Form  : PCAboutForm
+    Title : "About Profit Check"
+
+[Form: PCAboutForm]
+    Part   : PCAboutPart
+    Width  : 100% Page
+    Height : 100% Page
+
+[Part: PCAboutPart]
+    Line   : PCAbT1, PCAbT2, PCAbT3, PCAbB1
+    Line   : PCAbH1, PCAb11, PCAb12, PCAb13, PCAbB2
+    Line   : PCAbH2, PCAb21, PCAb22, PCAb23, PCAb24, PCAb25, PCAbB3
+    Line   : PCAbH3, PCAb31, PCAb32, PCAb33, PCAb34, PCAbB4
+    Line   : PCAbH4, PCAb41, PCAb42, PCAb43, PCAb44, PCAb45, PCAbB5
+    Line   : PCAbH5, PCAb51, PCAb52, PCAb53, PCAb54, PCAb55, PCAbB6
+    Line   : PCAbH6, PCAb61, PCAb62, PCAbB7
+    Line   : PCAbC1, PCAbC2, PCAbC3
+    Scroll : Vertical
+
+[Line: PCAbBase]
+    Fields : PCAbFld
+
+[Field: PCAbFld]
+    Use        : Name Field
+    Set As     : ""
+    Full Width : Yes
+
+[Line: PCAbB1]
+    Use : PCAbBase
+
+[Line: PCAbB2]
+    Use : PCAbBase
+
+[Line: PCAbB3]
+    Use : PCAbBase
+
+[Line: PCAbB4]
+    Use : PCAbBase
+
+[Line: PCAbB5]
+    Use : PCAbBase
+
+[Line: PCAbB6]
+    Use : PCAbBase
+
+[Line: PCAbB7]
+    Use : PCAbBase
+
+[Line: PCAbHead]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Style : Normal Bold
+
+;; ---- title
+[Line: PCAbT1]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "PROFIT CHECK REPORTS  -  Version 1.0"
+[Line: PCAbT2]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Finds the entry mistakes that make Day Book profit and P&L Gross Profit show different numbers, and helps fix them."
+[Line: PCAbT3]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Full guide - README.md (in the same folder as ProfitCheck.tdl)"
+
+;; ---- why
+[Line: PCAbH1]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "WHY THE TWO PROFITS ARE DIFFERENT"
+[Line: PCAb11]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Tally uses average cost. Day Book profit uses the cost known ON THE SALE DAY. P&L uses the average cost of the whole period."
+[Line: PCAb12]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "If a phone is sold today but its purchase is entered on a later date, stock goes below zero and the two profits do not match."
+[Line: PCAb13]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Other causes - wrong item name (ESIM / non-ESIM), returns typed as minus lines in a sale, wrong rate, lines with no amount."
+
+;; ---- reports
+[Line: PCAbH2]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "THE REPORTS"
+[Line: PCAb21]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "1. Item Problem Summary - one line per wrong item - negative stock, sold before first purchase, sold without purchase, avg sale below avg cost."
+[Line: PCAb22]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "2. Sold Before Purchase - every sale where stock was below zero at the end of that day. Main reason for the profit difference."
+[Line: PCAb23]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "3. Sales Below Cost - every sale where the sale rate is lower than Tally's average cost that day, with the loss."
+[Line: PCAb24]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "4. Stock Movement Ledger - every in / out of every item by date, with running stock, average cost and a Problem column."
+[Line: PCAb25]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "5. Minus Qty / Zero Value Entries - returns or trade-ins typed as minus lines, and item lines with no amount."
+
+;; ---- keys
+[Line: PCAbH3]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "KEYS"
+[Line: PCAb31]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Enter (Item Problem Summary) - open Item Movement for that item."
+[Line: PCAb32]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Enter (reports 2 to 5) - open that voucher in Tally's alteration screen. Ctrl+A saves, Esc then Y leaves without saving."
+[Line: PCAb33]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Alt+I (reports 2 to 5) - open Item Movement for the item on that line."
+[Line: PCAb34]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Alt+9 (Sold Before Purchase) - FIX - move the next purchase of that item to the sale date. Asks Yes / No first."
+
+;; ---- how to fix
+[Line: PCAbH4]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "HOW TO FIX"
+[Line: PCAb41]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Sold before purchase - if phones were in the shop on the sale day, press Alt+9 and Yes. If they came later, correct the sale date instead."
+[Line: PCAb42]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Wrong item name - press Enter on the sale and change the item to the one really bought. Do a shelf count first."
+[Line: PCAb43]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Minus line = trade-in - remove it from the sale and enter a Purchase (F9) for the same party, date and amount."
+[Line: PCAb44]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Minus line = return - remove it from the sale and enter a Credit Note (Alt+F6) for the same party, date and amount."
+[Line: PCAb45]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Below cost / no amount - press Enter on the line and correct the rate if it was typed wrong."
+
+;; ---- safety
+[Line: PCAbH5]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "BEFORE YOU FIX"
+[Line: PCAb51]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Take a backup - Alt+Y, Backup and Restore, Backup - choose a local folder."
+[Line: PCAb52]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Tally must be licensed. In Educational Mode only dates on the 1st, 2nd and 31st can be saved."
+[Line: PCAb53]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "The reports only read data. Only Alt+9 (after Yes) and your own edits change vouchers."
+[Line: PCAb54]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Every Alt+9 answer is logged in C:\Program Files\TallyPrime\tdlfunc.log"
+[Line: PCAb55]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Open only one Tally window, so the TDL list in tally.ini is not overwritten."
+
+;; ---- period
+[Line: PCAbH6]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "PERIOD"
+[Line: PCAb61]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Press F2 inside any Profit Check report to change From / To dates. The period is shown on the top line of the report."
+[Line: PCAb62]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Covers Sales, Purchase, Credit Note and Debit Note vouchers. Optional and cancelled vouchers are skipped."
+
+;; ---- credit
+[Line: PCAbC1]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "CREDIT"
+[Line: PCAbC2]
+    Use   : PCAbHead
+    Local : Field : PCAbFld : Set As : "Made for badarulichu"
+[Line: PCAbC3]
+    Use   : PCAbBase
+    Local : Field : PCAbFld : Set As : "Contact - badarulichu@gmail.com"
+
+
+;; =====================================================================
+;; PERIOD BUTTON  (F2 in every Profit Check report)
+;; Each report keeps its own From / To dates (Variable : SVFromDate,
+;; SVToDate), so changing the period here does not change Gateway.
+;; =====================================================================
+[Button: PCPeriodBtn]
+    Key    : F2
+    Title  : "Period"
+    Action : Modify Variables : PCPeriodRep
+
+[Report: PCPeriodRep]
+    Form  : PCPeriodForm
+    Title : "Change Period"
+
+[Form: PCPeriodForm]
+    Part  : PCPeriodPart
+    Width : 30% Screen
+
+[Part: PCPeriodPart]
+    Line : PCPeriodTitle, PCPeriodFrom, PCPeriodTo
+
+[Line: PCPeriodTitle]
+    Field : Medium Prompt
+    Local : Field : Medium Prompt : Set As : "Change Period"
+    Local : Field : Medium Prompt : Style  : Normal Bold
+
+[Line: PCPeriodFrom]
+    Fields : Short Prompt, PCPerFrom
+    Local  : Field : Short Prompt : Set As : "From"
+
+[Line: PCPeriodTo]
+    Fields : Short Prompt, PCPerTo
+    Local  : Field : Short Prompt : Set As : "To"
+
+[Field: PCPerFrom]
+    Use      : Short Date Field
+    Modifies : SVFromDate
+    Set As   : ##SVFromDate
+
+[Field: PCPerTo]
+    Use      : Short Date Field
+    Modifies : SVToDate
+    Set As   : ##SVToDate
+
+[Part: PCPerShow]
+    Line : PCPerShowLine
+
+[Line: PCPerShowLine]
+    Fields : PCPerShowFld
+
+[Field: PCPerShowFld]
+    Use        : Name Field
+    Set As     : "Period  " + $$String:##SVFromDate + "  to  " + $$String:##SVToDate + "      (F2 = change period)"
+    Style      : Normal Bold
+    Full Width : Yes
